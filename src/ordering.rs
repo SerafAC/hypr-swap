@@ -313,7 +313,7 @@ mod tests {
     #[test]
     fn no_workspaces_at_all_yields_no_entries_and_a_zero_highlight() {
         let (entries, highlight) = entries(&World::default(), Order::Mru);
-        assert!(entries.is_empty());
+        assert_eq!(entries, []);
         assert_eq!(highlight, 0);
     }
 
@@ -366,7 +366,7 @@ mod tests {
             .iter()
             .find(|e| e.workspace_id == 7)
             .expect("workspace 7 is listed");
-        assert!(mail.windows.is_empty());
+        assert_eq!(mail.windows, []);
     }
 
     #[test]

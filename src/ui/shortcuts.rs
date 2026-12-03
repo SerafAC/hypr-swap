@@ -194,8 +194,8 @@ mod tests {
     #[test]
     fn every_shortcut_has_a_description_and_a_trigger_description() {
         for shortcut in Shortcut::ALL {
-            assert!(!shortcut.description().is_empty());
-            assert!(!shortcut.trigger_description().is_empty());
+            assert_ne!(shortcut.description(), "");
+            assert_ne!(shortcut.trigger_description(), "");
         }
     }
 }

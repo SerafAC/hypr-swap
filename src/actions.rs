@@ -976,7 +976,7 @@ mod tests {
             spelled(&plan.rollback.commands),
             vec!["focusworkspaceoncurrentmonitor 1".to_owned()]
         );
-        assert!(plan.rollback.expected.bindings.is_empty());
+        assert_eq!(plan.rollback.expected.bindings, []);
         assert_eq!(plan.rollback.expected.active, vec![("eDP-1".to_owned(), 1)]);
     }
 

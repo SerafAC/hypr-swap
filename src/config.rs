@@ -535,7 +535,7 @@ mod tests {
     fn an_empty_file_yields_defaults_with_no_diagnostic() {
         let (configuration, diagnostics) = parse("");
         assert_eq!(configuration, Configuration::default());
-        assert!(diagnostics.is_empty());
+        assert_eq!(diagnostics, []);
     }
 
     #[test]
@@ -597,7 +597,7 @@ mod tests {
         ] {
             let (configuration, diagnostics) = parse(&format!("placement = {raw:?}"));
             assert_eq!(configuration.placement, expected);
-            assert!(diagnostics.is_empty());
+            assert_eq!(diagnostics, []);
         }
         for (raw, expected) in [
             ("mru", Order::Mru),
@@ -606,7 +606,7 @@ mod tests {
         ] {
             let (configuration, diagnostics) = parse(&format!("order = {raw:?}"));
             assert_eq!(configuration.order, expected);
-            assert!(diagnostics.is_empty());
+            assert_eq!(diagnostics, []);
         }
     }
 
@@ -628,7 +628,7 @@ mod tests {
                 ..Configuration::default()
             }
         );
-        assert!(diagnostics.is_empty());
+        assert_eq!(diagnostics, []);
     }
 
     #[test]
@@ -797,7 +797,7 @@ mod tests {
         );
         assert_eq!(configuration.style, theme::Style::default());
         assert_eq!(configuration.style.palette, theme::DARK);
-        assert!(diagnostics.is_empty());
+        assert_eq!(diagnostics, []);
     }
 
     #[test]
@@ -810,7 +810,7 @@ mod tests {
             order = "monitor"
             "#,
         );
-        assert!(diagnostics.is_empty());
+        assert_eq!(diagnostics, []);
         assert_eq!(configuration.style, theme::Style::default());
         assert!(configuration.icons);
     }
@@ -1015,14 +1015,14 @@ mod tests {
 
     #[test]
     fn an_unconfigured_daemon_differs_from_its_defaults_in_nothing() {
-        assert!(listed("").is_empty());
+        assert_eq!(listed(""), Vec::<String>::new());
         // Settings written out at exactly their default values are still not differences: the
         // report says what is unusual about this installation, not what the file happens to hold.
-        assert!(
+        assert_eq!(
             listed(
                 "presentation = \"list\"\nplacement = \"active\"\norder = \"mru\"\nicons = true\n"
-            )
-            .is_empty()
+            ),
+            Vec::<String>::new()
         );
     }
 
@@ -1079,7 +1079,7 @@ mod tests {
         // FR-071: the report is safe to paste into a public issue. A value that was rejected fell
         // back to its default, so it did not in fact differ from it; a key this program does not
         // recognise never reaches the report at all, whatever the user wrote beside it.
-        assert!(listed("presentation = \"tiles\"\n").is_empty());
+        assert_eq!(listed("presentation = \"tiles\"\n"), Vec::<String>::new());
         let reported = listed("secret_path = \"/home/someone/private\"\norder = \"compositor\"\n");
         assert_eq!(reported, vec![r#"order = "compositor""#]);
         assert!(
