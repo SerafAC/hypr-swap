@@ -20,6 +20,8 @@ edits the released sections.
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-03
+
 ### Fixed
 
 - Switching and swapping workspaces works again when Hyprland is configured with `hyprland.lua`.
