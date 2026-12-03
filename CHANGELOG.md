@@ -20,6 +20,19 @@ edits the released sections.
 
 ## [Unreleased]
 
+### Fixed
+
+- Switching and swapping workspaces works again when Hyprland is configured with `hyprland.lua`.
+  A Lua session reads every workspace command as Lua, so each one failed — and so did the undo,
+  which is the "activating workspace 2 failed; rollback failed" notification. The daemon now asks
+  the compositor which configuration language it was started with and sends its commands in the
+  matching form; `hyprland.conf` sessions are unaffected.
+
+### Added
+
+- `docs/user/binds.md`, the README and `--help` give the `hyprland.lua` bind lines alongside the
+  `hyprland.conf` ones.
+
 ## [1.0.3] - 2026-09-13
 
 ### Fixed

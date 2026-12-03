@@ -52,6 +52,20 @@ Dispatchers used, all verified present on 0.55.4:
 | `focusworkspaceoncurrentmonitor <ws>` | Activating on the focused monitor; new workspace creation (FR-020) |
 | `focusmonitor <mon>` | Restoring focus after a swap and during rollback (FR-010, FR-013a) |
 
+#### Under a `hyprland.lua` configuration (Hyprland ≥ 0.56)
+
+A Lua session evaluates the argument of `dispatch` as Lua (`return hl.dispatch(<argument>)`) and
+rejects the dispatcher names above. Each one is sent instead as the `hl.dsp` constructor that
+performs the same action — the table is in [research.md](../research.md) R51. Which form a session
+takes is asked once per connection:
+
+| Request | Lua session | `hyprland.conf` session |
+|---|---|---|
+| `/eval return true` | `ok` | `eval is only supported with the lua config manager` (0.56), or an unknown-request reply (0.55) |
+
+Any reply other than `ok` selects the `hyprland.conf` form. Lua dispatcher failures are non-`ok`
+replies (`warning: …`), so the batch result rules above are unchanged.
+
 ### `.socket2.sock` — events
 
 A persistent connection streaming `EVENT>>DATA` lines. Consumed to keep state current (FR-026) and

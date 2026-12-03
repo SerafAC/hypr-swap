@@ -1,6 +1,6 @@
 ---
 title: Binding the shortcuts
-description: The two bind lines to copy into hyprland.conf, and the keys the overlay handles itself.
+description: The two bind lines to copy into hyprland.conf or hyprland.lua, and the keys the overlay handles itself.
 ---
 
 `hypr-swap` never grabs keys. It registers two **named global shortcuts** over
@@ -23,6 +23,24 @@ Start the daemon with your session as well:
 ```ini
 exec-once = hypr-swap
 ```
+
+### With a `hyprland.lua` configuration
+
+Hyprland 0.56 can be configured in Lua instead. The same two shortcuts, and the daemon's start-up,
+are then:
+
+```lua
+-- Hold ALT, tap TAB to browse, release ALT to switch
+hl.bind("ALT + TAB", hl.dsp.global("hypr-swap:switcher"))
+
+-- Jump to a new empty workspace on the current monitor
+hl.bind("SUPER + N", hl.dsp.global("hypr-swap:new-workspace"))
+
+hl.on("hyprland.start", function() hl.exec_cmd("hypr-swap") end)
+```
+
+Nothing else changes. The daemon asks the compositor which language it was started with each time
+it connects, and sends its workspace commands in the matching form.
 
 Check the compositor has been told about the shortcuts with `hyprctl globalshortcuts`. The two
 names it lists are `hypr-swap:switcher` and `hypr-swap:new-workspace`.

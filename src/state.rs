@@ -414,9 +414,9 @@ mod tests {
             id: Some(2),
             name: "2".to_owned(),
         });
-        assert!(!world.history.order().is_empty());
+        assert_eq!(world.history.order(), [2]);
         world.history.clear();
-        assert!(world.history.order().is_empty());
+        assert_eq!(world.history.order(), [0; 0]);
     }
 
     // --- The settling window (FR-008c) --------------------------------------
@@ -596,7 +596,7 @@ mod tests {
             id: Some(-99),
             name: "special:scratchpad".into(),
         });
-        assert!(world.history.order().is_empty());
+        assert_eq!(world.history.order(), [0; 0]);
     }
 
     #[test]

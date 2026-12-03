@@ -993,7 +993,7 @@ mod tests {
         let (style, diagnostics) = resolve(&Requested::default());
         assert_eq!(style, Style::default());
         assert_eq!(style.palette, DARK);
-        assert!(diagnostics.is_empty());
+        assert_eq!(diagnostics, []);
     }
 
     #[test]
@@ -1006,7 +1006,7 @@ mod tests {
         assert_eq!(style.geometry, Geometry::default());
         assert_eq!(style.font_family, DEFAULT_FONT_FAMILY);
         assert!(close(style.text_size, DEFAULT_TEXT_SIZE));
-        assert!(diagnostics.is_empty());
+        assert_eq!(diagnostics, []);
     }
 
     #[test]
@@ -1022,7 +1022,7 @@ mod tests {
         // Every other colour still comes from the theme.
         assert_eq!(style.palette.backdrop, DARK.backdrop);
         assert_eq!(style.palette.text, DARK.text);
-        assert!(diagnostics.is_empty());
+        assert_eq!(diagnostics, []);
     }
 
     #[test]
@@ -1038,7 +1038,7 @@ mod tests {
         );
         assert_eq!(style.palette.backdrop, DARK.backdrop);
         assert_eq!(style.palette.name, DARK.name);
-        assert!(diagnostics.is_empty());
+        assert_eq!(diagnostics, []);
     }
 
     #[test]
@@ -1162,7 +1162,7 @@ mod tests {
             overrides: vec![("width_fraction".to_owned(), Value::Integer(1))],
         });
         assert!(close(style.geometry.width_fraction, 1.0));
-        assert!(diagnostics.is_empty());
+        assert_eq!(diagnostics, []);
     }
 
     #[test]
