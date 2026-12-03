@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use hypr_swap::hypr::ipc::Ipc;
+use hypr_swap::hypr::ipc::{Ipc, encode_dispatch};
 use hypr_swap::model::{Monitor, Window, Workspace};
 use hypr_swap::ui::shortcuts::Shortcut;
 
@@ -32,11 +32,15 @@ fn instance_lock() -> MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// What the generated `hyprland.conf` should contain beyond the defaults.
+/// What the generated compositor configuration should contain beyond the defaults.
 #[derive(Debug, Default, Clone)]
 pub struct Setup {
-    /// Extra `hyprland.conf` lines, appended verbatim.
+    /// Extra configuration lines, appended verbatim — `hyprland.conf` lines, or Lua when
+    /// [`Self::lua`] is set.
     pub compositor_config: String,
+    /// Start the compositor from a generated `hyprland.lua` rather than a `hyprland.conf`, which
+    /// changes how every dispatch must be spelled (research.md R51).
+    pub lua: bool,
     /// Contents of the application's own `config.toml`, or `None` to run with no file at all
     /// (FR-023).
     pub app_config: Option<String>,
@@ -64,6 +68,13 @@ impl Setup {
     pub fn with_compositor_config(mut self, lines: &str) -> Self {
         self.compositor_config.clear();
         self.compositor_config.push_str(lines);
+        self
+    }
+
+    /// Configure the compositor in Lua, binding the documented `hyprland.lua` lines.
+    #[must_use]
+    pub fn in_lua(mut self) -> Self {
+        self.lua = true;
         self
     }
 
@@ -141,6 +152,8 @@ impl Drop for Sampler {
 pub struct Nested {
     child: Child,
     directory: PathBuf,
+    /// The generated compositor configuration, which a restart starts from again.
+    config: PathBuf,
     pub wayland_display: String,
     pub signature: String,
     pub ipc: Ipc,
@@ -177,7 +190,7 @@ impl Nested {
     pub fn start_with(setup: &Setup) -> Self {
         let lock = instance_lock();
         let directory = scratch_directory();
-        let config = directory.join("hyprland.conf");
+        let config = directory.join(config_file_name(setup));
         std::fs::write(&config, generate_config(setup)).expect("write the nested configuration");
 
         // The application's own configuration, at the location it looks in — `XDG_CONFIG_HOME` is
@@ -203,9 +216,10 @@ impl Nested {
             signature: "hypr-swap-e2e-stable".to_owned(),
             display: "wayland-stable".to_owned(),
         };
-        let nested = Self {
+        let mut nested = Self {
             child,
             directory,
+            config,
             wayland_display,
             signature,
             ipc,
@@ -217,7 +231,14 @@ impl Nested {
         nested.wait_until("the nested compositor reports a monitor", || {
             !nested.monitors().is_empty()
         });
+        nested.learn_syntax();
         nested
+    }
+
+    /// Spell [`Self::run`]'s commands the way this instance expects, exactly as the daemon does.
+    fn learn_syntax(&mut self) {
+        let syntax = self.ipc.detect_syntax().unwrap_or_default();
+        self.ipc = self.ipc.clone().with_syntax(syntax);
     }
 
     /// Environment a child process needs in order to talk to this instance rather than the host.
@@ -312,11 +333,7 @@ impl Nested {
     pub fn restart(&mut self) {
         self.kill();
         let runtime = runtime_dir();
-        let (child, instance) = spawn_compositor(
-            &self.directory,
-            &self.directory.join("hyprland.conf"),
-            &runtime,
-        );
+        let (child, instance) = spawn_compositor(&self.directory, &self.config, &runtime);
         self.child = child;
         self.signature = instance.signature;
         self.wayland_display = instance.wayland_display;
@@ -325,6 +342,7 @@ impl Nested {
         self.wait_until("the restarted compositor reports a monitor", || {
             !self.monitors().is_empty()
         });
+        self.learn_syntax();
     }
 
     /// Add a headless output — the documented substitute for a second physical monitor.
@@ -353,8 +371,18 @@ impl Nested {
     }
 
     /// Dispatch a compositor command directly, e.g. to set up workspaces before a scenario.
+    ///
+    /// Sent exactly as written, so it must be spelled for the instance's configuration language:
+    /// `workspace 1` for the default `hyprland.conf`, `hl.dsp.focus({ workspace = 1 })` for a
+    /// [`Setup::lua`] one.
     pub fn dispatch(&self, command: &str) {
-        let _ = self.ipc.dispatch(&[command.to_owned()]);
+        let _ = self.ipc.request(&encode_dispatch(&[command.to_owned()]));
+    }
+
+    /// Dispatch one command, spelled for this instance's configuration language — the way a
+    /// helper shared by `hyprland.conf` and `hyprland.lua` scenarios sets the scene.
+    pub fn run(&self, command: hypr_swap::actions::Command) {
+        let _ = self.ipc.dispatch(&[command]);
     }
 
     #[must_use]
@@ -755,9 +783,21 @@ fn terminate(child: &Child) {
         .status();
 }
 
-/// The `hyprland.conf` the nested instance runs, carrying the exact bind lines the application
+/// Hyprland picks its configuration language from the file's extension.
+fn config_file_name(setup: &Setup) -> &'static str {
+    if setup.lua {
+        "hyprland.lua"
+    } else {
+        "hyprland.conf"
+    }
+}
+
+/// The configuration the nested instance runs, carrying the exact bind lines the application
 /// documents (FR-022b) so the suite proves the documentation rather than a private arrangement.
 fn generate_config(setup: &Setup) -> String {
+    if setup.lua {
+        return generate_lua_config(setup);
+    }
     let mut config = String::from(
         "# Generated by the hypr-swap E2E harness.\n\
          monitor = WAYLAND-1, 1920x1080@60, 0x0, 1\n\
@@ -773,6 +813,31 @@ fn generate_config(setup: &Setup) -> String {
     );
     for shortcut in &setup.binds {
         let _ = writeln!(config, "{}", shortcut.suggested_bind());
+    }
+    config.push_str(&setup.compositor_config);
+    config.push('\n');
+    config
+}
+
+/// [`generate_config`]'s settings, as a `hyprland.lua`.
+fn generate_lua_config(setup: &Setup) -> String {
+    let mut config = String::from(
+        "-- Generated by the hypr-swap E2E harness.\n\
+         hl.monitor({ output = \"WAYLAND-1\", mode = \"1920x1080@60\", position = \"0x0\", scale = 1 })\n\
+         hl.config({\n\
+         \x20   misc = {\n\
+         \x20       disable_hyprland_logo = true,\n\
+         \x20       disable_splash_rendering = true,\n\
+         \x20       force_default_wallpaper = 0,\n\
+         \x20       disable_autoreload = true,\n\
+         \x20   },\n\
+         \x20   animations = { enabled = false },\n\
+         \x20   decoration = { blur = { enabled = false } },\n\
+         \x20   debug = { disable_logs = false },\n\
+         })\n",
+    );
+    for shortcut in &setup.binds {
+        let _ = writeln!(config, "{}", shortcut.suggested_lua_bind());
     }
     config.push_str(&setup.compositor_config);
     config.push('\n');

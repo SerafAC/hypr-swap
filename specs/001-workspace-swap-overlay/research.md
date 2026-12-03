@@ -504,6 +504,46 @@ keyword monitor`, so the cached scale is stale until the next event that forces 
 window opening, closing or moving. This is why `e2e_overlay_scales_with_the_monitor` restarts the
 daemon between its two measurements.
 
+## R51 — Dispatching to a Lua-configured Hyprland (FR-009, FR-010, FR-013a, FR-020)
+
+Added after delivery: numbered after 003's R50, but recorded here because it amends R2 and R8.
+
+**Problem**: Hyprland 0.56 can be configured with `hyprland.lua` instead of `hyprland.conf`. Such
+a session evaluates the argument of every `dispatch` request as Lua — `dispatch X` becomes
+`return hl.dispatch(X)` — so `dispatch workspace 2` is a Lua syntax error, every plan fails, and
+so does its rollback. The classic dispatchers are not reachable under Lua at all.
+
+**Decision**: plans are decided in a typed `actions::Command` (one variant per dispatcher R8 uses)
+and `hypr::ipc::render` spells each one for the session. The spelling is chosen per connection by
+probing with `eval return true`: only a Lua session answers `ok`. A `hyprland.conf` session on
+0.56 answers that `eval` needs the Lua config manager, and 0.55 does not know the request; both
+mean the classic spelling, so nothing changes for them.
+
+| Command | `hyprland.conf` | `hyprland.lua` |
+|---|---|---|
+| `Workspace(id)` | `workspace <id>` | `hl.dsp.focus({ workspace = <id> })` |
+| `SwapActiveWorkspaces(a, b)` | `swapactiveworkspaces <a> <b>` | `hl.dsp.workspace.swap_monitors({ monitor1 = "<a>", monitor2 = "<b>" })` |
+| `MoveWorkspaceToMonitor(id, m)` | `moveworkspacetomonitor <id> <m>` | `hl.dsp.workspace.move({ workspace = <id>, monitor = "<m>" })` |
+| `FocusMonitor(m)` | `focusmonitor <m>` | `hl.dsp.focus({ monitor = "<m>" })` |
+| `FocusWorkspaceOnCurrentMonitor(id)` | `focusworkspaceoncurrentmonitor <id>` | `hl.dsp.focus({ workspace = <id>, on_current_monitor = true })` |
+
+Each Lua constructor calls the same compositor action as its classic dispatcher (Hyprland 0.56.2,
+`src/config/lua/bindings/LuaBindingsDispatchers.cpp`), so R8's plan shapes, ordering findings and
+rollback hold unchanged. `[[BATCH]]` still applies: it splits on `;`, which no Lua spelling
+contains, and a Lua dispatcher failure is a non-`ok` reply (`warning: … monitor not found`), so
+result classification is unchanged too.
+
+**Why per connection**: the language is fixed when the compositor starts, but a reconnection may
+be to a compositor restarted with the other one, and reconnection is already a full rebuild
+(R13).
+
+**Rejected**: *requiring Lua* — a new major version and a tagged "last hyprland.conf release" for a
+difference that is five format strings. *Translating on failure* (retry in Lua when a dispatch
+returns the "shorthand for hl.dispatch" note) — every first plan of a Lua session would fail a
+step first, and a half-applied batch is exactly what R8 exists to avoid. *Reading the config file
+name from the environment or `/proc`* — indirect, and the compositor's own answer is authoritative.
+*Wrapping in `hl.dispatch` via `eval`* — `dispatch` already does that wrapping.
+
 ## Resolved unknowns
 
 | Unknown from Technical Context | Resolution |
@@ -515,5 +555,6 @@ daemon between its two measurements.
 | How the overlay is drawn and stacked | R6 — `wlr-layer-shell` overlay layer, shm + cairo/pango |
 | How miniatures are produced without capture | R7 — window geometry from `j/clients` |
 | How swaps are made atomic | R8 — batched dispatch, verify, inverse batch |
+| How a Lua-configured Hyprland is dispatched to | R51 — typed commands, spelling probed per connection |
 | Configuration format and location | R11 — TOML under `$XDG_CONFIG_HOME/hypr-swap/` |
 | How E2E drives the real interface | R14 — nested Hyprland + headless outputs + virtual keyboard |

@@ -250,6 +250,21 @@ fn serve(
     ipc: &Ipc,
     fatal_if_unavailable: bool,
 ) -> Result<Outcome, Stopping> {
+    // Asked per connection, not once: a compositor that restarted may have been started with the
+    // other configuration language, and it spells every dispatch differently (research.md R51).
+    let ipc = &match ipc.detect_syntax() {
+        Ok(syntax) => ipc.clone().with_syntax(syntax),
+        Err(e) if fatal_if_unavailable => {
+            diag::report(
+                Condition::CompositorUnreachableAtStartup,
+                "compositor",
+                &format!("cannot connect at start-up: {e}"),
+            );
+            return Err(Stopping::NoCompositor);
+        }
+        Err(_) => return Ok(Outcome::Disconnected),
+    };
+
     // FR-026b/FR-026c: the world is rebuilt from scratch and the history starts empty, because
     // activations missed while disconnected would leave a confidently wrong order.
     let world = match build_world(ipc) {
@@ -821,6 +836,11 @@ fn usage() -> String {
         })
         .collect::<Vec<_>>()
         .join("\n");
+    let lua_binds = Shortcut::ALL
+        .into_iter()
+        .map(|shortcut| format!("    {}", shortcut.suggested_lua_bind()))
+        .collect::<Vec<_>>()
+        .join("\n");
     format!(
         "\
 {APP_ID} {version} — Alt-Tab style workspace switcher for Hyprland
@@ -840,6 +860,10 @@ The binary is the daemon. Start it once per session, typically with
 
 BIND THESE IN hyprland.conf (any combination works; these are suggestions):
 {binds}
+
+OR, WITH A hyprland.lua CONFIGURATION:
+    hl.on(\"hyprland.start\", function() hl.exec_cmd(\"{APP_ID}\") end)
+{lua_binds}
 
 Use `bind`, not `binde`: a repeating bind fires continuously while held, which
 reads as continuous navigation. Either line may be left out. Bound to a bare key

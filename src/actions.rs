@@ -97,6 +97,46 @@ impl ExpectedState {
     }
 }
 
+/// One compositor command, named by what it does rather than by how it is spelled.
+///
+/// Hyprland spells the same dispatcher two ways depending on how the user configured it: a
+/// `hyprland.conf` session takes `workspace 3`, a `hyprland.lua` session takes
+/// `hl.dsp.focus({ workspace = 3 })` (research.md R51). Plans are decided once, in these terms,
+/// and `hypr::ipc` spells them for the session it is talking to.
+///
+/// `Display` gives the `hyprland.conf` spelling, which is the one the diagnostics and the
+/// research notes quote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// `workspace <id>`: show the workspace, pulling it to the focused monitor's side if need be.
+    Workspace(i32),
+    /// `swapactiveworkspaces <a> <b>`: exchange what two monitors are showing.
+    SwapActiveWorkspaces(MonitorName, MonitorName),
+    /// `moveworkspacetomonitor <id> <monitor>`: rebind a workspace to a monitor.
+    MoveWorkspaceToMonitor(i32, MonitorName),
+    /// `focusmonitor <monitor>`: give a monitor keyboard focus.
+    FocusMonitor(MonitorName),
+    /// `focusworkspaceoncurrentmonitor <id>`: show the workspace on the focused monitor,
+    /// creating or moving it there.
+    FocusWorkspaceOnCurrentMonitor(i32),
+}
+
+impl std::fmt::Display for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Workspace(id) => write!(f, "workspace {id}"),
+            Self::SwapActiveWorkspaces(a, b) => write!(f, "swapactiveworkspaces {a} {b}"),
+            Self::MoveWorkspaceToMonitor(id, monitor) => {
+                write!(f, "moveworkspacetomonitor {id} {monitor}")
+            }
+            Self::FocusMonitor(monitor) => write!(f, "focusmonitor {monitor}"),
+            Self::FocusWorkspaceOnCurrentMonitor(id) => {
+                write!(f, "focusworkspaceoncurrentmonitor {id}")
+            }
+        }
+    }
+}
+
 /// What to dispatch for a committed selection, and what would undo it.
 ///
 /// The commands go out as one batch, so the compositor applies them in a single pass and no
@@ -105,8 +145,7 @@ impl ExpectedState {
 /// plan carries a rollback.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandPlan {
-    /// Dispatcher invocations without the `dispatch` keyword, e.g. `workspace 3`.
-    pub commands: Vec<String>,
+    pub commands: Vec<Command>,
     pub expected: ExpectedState,
     /// How to undo it, computed from the pre-state *before* anything is sent (FR-013a).
     pub rollback: RollbackPlan,
@@ -136,7 +175,7 @@ impl CommandPlan {
 /// intermediate state, and re-running them changes nothing (research.md R8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RollbackPlan {
-    pub commands: Vec<String>,
+    pub commands: Vec<Command>,
     /// The pre-state, which is what the rollback is verified against (FR-013c).
     pub expected: ExpectedState,
 }
@@ -189,13 +228,13 @@ fn activate(origin: &Monitor, selected: i32) -> CommandPlan {
         focused: origin.name.clone(),
     };
     CommandPlan {
-        commands: vec![format!("workspace {selected}")],
+        commands: vec![Command::Workspace(selected)],
         expected: state(selected),
         intended_history: vec![previous, selected],
         rollback: RollbackPlan {
             // One command cannot half-apply, so this really is the literal inverse — the general
             // pre-state restore below would be four commands saying the same thing.
-            commands: vec![format!("workspace {previous}")],
+            commands: vec![Command::Workspace(previous)],
             expected: state(previous),
         },
     }
@@ -237,8 +276,8 @@ fn swap(world: &World, origin: &Monitor, other: &Monitor, selected: i32) -> Comm
         // The target is what the other monitor is showing, so Hyprland can exchange the two
         // itself rather than this application simulating one with a pair of moves.
         vec![
-            format!("swapactiveworkspaces {origin_name} {other_name}"),
-            format!("focusmonitor {origin_name}"),
+            Command::SwapActiveWorkspaces(origin_name.clone(), other_name.clone()),
+            Command::FocusMonitor(origin_name.clone()),
         ]
     } else {
         // Moving the origin's *active* workspace away carries keyboard focus to the destination,
@@ -246,10 +285,10 @@ fn swap(world: &World, origin: &Monitor, other: &Monitor, selected: i32) -> Comm
         // `focusworkspaceoncurrentmonitor` drags the selection to the wrong monitor
         // (research.md R8 spike outcome, finding 3).
         vec![
-            format!("moveworkspacetomonitor {selected} {origin_name}"),
-            format!("moveworkspacetomonitor {displaced} {other_name}"),
-            format!("focusmonitor {origin_name}"),
-            format!("focusworkspaceoncurrentmonitor {selected}"),
+            Command::MoveWorkspaceToMonitor(selected, origin_name.clone()),
+            Command::MoveWorkspaceToMonitor(displaced, other_name.clone()),
+            Command::FocusMonitor(origin_name.clone()),
+            Command::FocusWorkspaceOnCurrentMonitor(selected),
         ]
     };
 
@@ -294,7 +333,7 @@ pub fn new_workspace_plan(world: &World) -> Option<CommandPlan> {
     // monitor and activates it, all in one dispatch (research.md R9). `workspace <n>` would not:
     // it pulls a workspace from wherever it already lives.
     Some(CommandPlan {
-        commands: vec![format!("focusworkspaceoncurrentmonitor {selected}")],
+        commands: vec![Command::FocusWorkspaceOnCurrentMonitor(selected)],
         intended_history: vec![previous, selected],
         expected: ExpectedState {
             bindings: vec![(selected, name.clone())],
@@ -305,7 +344,7 @@ pub fn new_workspace_plan(world: &World) -> Option<CommandPlan> {
             // One command cannot half-apply, so this is the literal inverse. The new workspace is
             // left out of the bindings: Hyprland destroys it the moment it is empty and unfocused,
             // so requiring it to still exist would be requiring the rollback not to have worked.
-            commands: vec![format!("focusworkspaceoncurrentmonitor {previous}")],
+            commands: vec![Command::FocusWorkspaceOnCurrentMonitor(previous)],
             expected: ExpectedState {
                 bindings: Vec::new(),
                 active: vec![(name.clone(), previous)],
@@ -338,16 +377,16 @@ fn lowest_unused(workspaces: &[Workspace]) -> i32 {
 ///
 /// The order matters. `focusworkspaceoncurrentmonitor` *moves* a workspace that is bound to
 /// another monitor, so every binding has to be back in place before any workspace is activated.
-fn restore(state: &ExpectedState) -> Vec<String> {
+fn restore(state: &ExpectedState) -> Vec<Command> {
     let mut commands = Vec::new();
     for (workspace, monitor) in &state.bindings {
-        commands.push(format!("moveworkspacetomonitor {workspace} {monitor}"));
+        commands.push(Command::MoveWorkspaceToMonitor(*workspace, monitor.clone()));
     }
     for (monitor, workspace) in &state.active {
-        commands.push(format!("focusmonitor {monitor}"));
-        commands.push(format!("focusworkspaceoncurrentmonitor {workspace}"));
+        commands.push(Command::FocusMonitor(monitor.clone()));
+        commands.push(Command::FocusWorkspaceOnCurrentMonitor(*workspace));
     }
-    commands.push(format!("focusmonitor {}", state.focused));
+    commands.push(Command::FocusMonitor(state.focused.clone()));
     commands
 }
 
@@ -355,6 +394,12 @@ fn restore(state: &ExpectedState) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::model::{Monitor, Window, Workspace};
+
+    /// The `hyprland.conf` spelling of each command, which is what these expectations are
+    /// written in.
+    fn spelled(commands: &[Command]) -> Vec<String> {
+        commands.iter().map(ToString::to_string).collect()
+    }
 
     fn monitor(id: i32, name: &str, active: i32, focused: bool) -> Monitor {
         Monitor {
@@ -417,7 +462,7 @@ mod tests {
     fn selecting_another_workspace_on_the_same_monitor_activates_it() {
         // FR-009, research.md R8 row 1.
         let plan = plan(&single_monitor(), "eDP-1", 3).expect("a plan");
-        assert_eq!(plan.commands, vec!["workspace 3"]);
+        assert_eq!(spelled(&plan.commands), vec!["workspace 3"]);
     }
 
     #[test]
@@ -437,7 +482,7 @@ mod tests {
     fn the_rollback_returns_to_the_workspace_that_was_showing() {
         let plan = plan(&single_monitor(), "eDP-1", 3).expect("a plan");
         assert_eq!(
-            plan.rollback.commands,
+            spelled(&plan.rollback.commands),
             vec!["workspace 1"],
             "computed from the pre-state, before anything is sent"
         );
@@ -469,7 +514,7 @@ mod tests {
         // This must activate, not cancel.
         let world = single_monitor();
         let plan = plan(&world, "DP-UNPLUGGED", 3).expect("a plan rather than a cancellation");
-        assert_eq!(plan.commands, vec!["workspace 3"]);
+        assert_eq!(spelled(&plan.commands), vec!["workspace 3"]);
         assert_eq!(
             plan.expected.focused, "eDP-1",
             "the currently focused monitor stands in for the one that went away"
@@ -498,7 +543,7 @@ mod tests {
         // FR-010, research.md R8 row 2: Hyprland exchanges them itself.
         let plan = plan(&two_monitors(), "eDP-1", 2).expect("a plan");
         assert_eq!(
-            plan.commands,
+            spelled(&plan.commands),
             vec![
                 "swapactiveworkspaces eDP-1 HEADLESS-2",
                 "focusmonitor eDP-1"
@@ -530,7 +575,7 @@ mod tests {
         // takes keyboard focus with it.
         let plan = plan(&two_monitors(), "eDP-1", 4).expect("a plan");
         assert_eq!(
-            plan.commands,
+            spelled(&plan.commands),
             vec![
                 "moveworkspacetomonitor 4 eDP-1",
                 "moveworkspacetomonitor 1 HEADLESS-2",
@@ -562,7 +607,7 @@ mod tests {
         // safe to run from a half-applied state (research.md R8).
         let plan = plan(&two_monitors(), "eDP-1", 2).expect("a plan");
         assert_eq!(
-            plan.rollback.commands,
+            spelled(&plan.rollback.commands),
             vec![
                 "moveworkspacetomonitor 2 HEADLESS-2",
                 "moveworkspacetomonitor 1 eDP-1",
@@ -591,7 +636,7 @@ mod tests {
         assert!(
             plan.rollback
                 .commands
-                .contains(&"focusworkspaceoncurrentmonitor 2".to_owned())
+                .contains(&Command::FocusWorkspaceOnCurrentMonitor(2))
         );
     }
 
@@ -621,7 +666,7 @@ mod tests {
     fn with_one_monitor_a_cross_monitor_selection_degrades_to_plain_activation() {
         // FR-009, US2-AS5: a single-monitor session never swaps and never errors.
         let plan = plan(&single_monitor(), "eDP-1", 3).expect("a plan");
-        assert_eq!(plan.commands, vec!["workspace 3"]);
+        assert_eq!(spelled(&plan.commands), vec!["workspace 3"]);
         assert!(!plan.is_swap());
     }
 
@@ -636,7 +681,7 @@ mod tests {
             vec![],
         );
         let plan = plan(&world, "eDP-1", 2).expect("a plan");
-        assert_eq!(plan.commands, vec!["workspace 2"]);
+        assert_eq!(spelled(&plan.commands), vec!["workspace 2"]);
         assert!(!plan.is_swap());
     }
 
@@ -795,7 +840,7 @@ mod tests {
             mapped: true,
         });
         assert_eq!(
-            plan(&world, "eDP-1", 3).map(|plan| plan.commands),
+            plan(&world, "eDP-1", 3).map(|plan| spelled(&plan.commands)),
             Some(vec!["workspace 3".to_owned()])
         );
     }
@@ -828,7 +873,7 @@ mod tests {
         // US4-AS1: 1, 2 and 4 are taken, so the gap at 3 is what the shortcut lands on.
         let plan = new_workspace_plan(&in_use(&[1, 2, 4])).expect("a plan");
         assert_eq!(
-            plan.commands,
+            spelled(&plan.commands),
             vec!["focusworkspaceoncurrentmonitor 3".to_owned()]
         );
     }
@@ -837,7 +882,7 @@ mod tests {
     fn a_contiguous_run_of_workspaces_extends_past_the_end() {
         let plan = new_workspace_plan(&in_use(&[1, 2, 3])).expect("a plan");
         assert_eq!(
-            plan.commands,
+            spelled(&plan.commands),
             vec!["focusworkspaceoncurrentmonitor 4".to_owned()]
         );
     }
@@ -853,7 +898,7 @@ mod tests {
             vec![],
         );
         assert_eq!(
-            new_workspace_plan(&world).map(|plan| plan.commands),
+            new_workspace_plan(&world).map(|plan| spelled(&plan.commands)),
             Some(vec!["focusworkspaceoncurrentmonitor 1".to_owned()])
         );
     }
@@ -912,7 +957,7 @@ mod tests {
             vec![],
         );
         assert_eq!(
-            new_workspace_plan(&world).map(|plan| plan.commands),
+            new_workspace_plan(&world).map(|plan| spelled(&plan.commands)),
             Some(vec!["focusworkspaceoncurrentmonitor 3".to_owned()])
         );
     }
@@ -928,7 +973,7 @@ mod tests {
         // leaves it — an expectation naming it would fail exactly when the rollback worked.
         let plan = new_workspace_plan(&in_use(&[1, 2])).expect("a plan");
         assert_eq!(
-            plan.rollback.commands,
+            spelled(&plan.rollback.commands),
             vec!["focusworkspaceoncurrentmonitor 1".to_owned()]
         );
         assert!(plan.rollback.expected.bindings.is_empty());

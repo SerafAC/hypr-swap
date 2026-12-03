@@ -45,8 +45,9 @@ on, and both are live references. Each holds:
 - `contracts/` — the external surface: shortcut names, config schema, CLI, diagnostics, the exact
   Hyprland IPC commands used
 - `research.md` — numbered decisions with rejected alternatives; cite these rather than
-  re-litigating. The numbering is continuous across features — 001 holds R1–R17, 002 holds R18–R28
-  — so a citation in a code comment is unambiguous without naming the feature
+  re-litigating. The numbering is continuous across features — 001 holds R1–R17 (plus R51, a
+  later amendment to its IPC decisions), 002 holds R18–R28 — so a citation in a code comment is
+  unambiguous without naming the feature
 
 The constitution (`.specify/memory/constitution.md`) is binding: KISS/YAGNI/DRY, unit tests for
 all code, and E2E coverage of major requirements are non-negotiable. New abstractions or
@@ -85,6 +86,11 @@ Cross-cutting facts worth knowing before editing:
   `app.outbox`, and `main.rs` acts on them after dispatch (`handle_request`).
 - **Reconnection is teardown**: losing the compositor drops the whole client (surfaces, world,
   history) and `run()` rebuilds everything after backoff. Don't add partial-reconnect state.
+- **Dispatches are typed, not strings.** Plans carry `actions::Command`; `hypr::ipc::render` spells
+  each for the session's configuration language — `hyprland.conf` (`workspace 3`) or `hyprland.lua`
+  (`hl.dsp.focus({ workspace = 3 })`), probed per connection (research.md R51). A new dispatcher
+  needs a variant and both spellings. E2E helpers use `Nested::run(Command)`, which spells for the
+  nested instance; `Nested::dispatch(&str)` sends raw text and suits `hyprland.conf` setups only.
 - **All diagnostics go through `diag.rs`** (`diag::report(Condition, subject, message)`), which
   owns the stderr format and the notification policy. Never `eprintln!` directly outside it.
 - `build.rs` + the vendored `protocols/hyprland-global-shortcuts-v1.xml` generate the protocol

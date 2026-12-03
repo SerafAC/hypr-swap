@@ -114,7 +114,7 @@ pub fn spawn_on(nested: &Nested, workspace: i32, title: &str) -> Client {
 /// The same, with a chosen window class (FR-040).
 #[must_use]
 pub fn spawn_as_on(nested: &Nested, class: Option<&str>, workspace: i32, title: &str) -> Client {
-    nested.dispatch(&format!("workspace {workspace}"));
+    nested.run(hypr_swap::actions::Command::Workspace(workspace));
     nested.wait_until("the workspace is active", || {
         nested.active_workspace() == workspace
     });

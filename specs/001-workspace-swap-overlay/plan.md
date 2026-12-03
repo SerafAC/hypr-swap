@@ -133,6 +133,11 @@ transaction layer). Both were resolved in Phase 0 without new abstractions.
 | `e2e_invalid_config_falls_back` | bad value in TOML | FR-024, FR-029, FR-030, US5-AS5 |
 | `e2e_unbound_shortcut_is_harmless` | only one bind present | FR-022b, US5-AS6 |
 | `e2e_sticky_mode_commits_on_enter` | switcher bound to a modifierless key | FR-022c |
+| `e2e_lua_activation_on_the_same_monitor` | `hyprland.lua` session, one output | FR-009, R51 |
+| `e2e_lua_swap_active_workspaces` | `hyprland.lua` session, target shown elsewhere | FR-010, R51 |
+| `e2e_lua_swap_inactive_target` | `hyprland.lua` session, target bound elsewhere | FR-010, R51 |
+| `e2e_lua_rollback_on_failure` | `hyprland.lua` session, fault-injected second step | FR-013a, FR-013b, R51 |
+| `e2e_lua_new_workspace` | `hyprland.lua` session, new-workspace bind | FR-020, R51 |
 | `e2e_second_instance_refuses_to_start` | a daemon already holding the names | FR-025a |
 | `e2e_version_and_help` | `--version`, `--help`, an unknown flag | FR-033, FR-030 (no notification) |
 | `e2e_explicit_config_path_is_used_and_must_exist` | `--config` present, then absent | FR-034 |

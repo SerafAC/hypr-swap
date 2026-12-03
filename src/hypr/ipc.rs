@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::de::DeserializeOwned;
 
-use crate::actions::{CommandPlan, ExpectedState};
+use crate::actions::{Command, CommandPlan, ExpectedState};
 use crate::model::{CompositorVersion, Monitor, Window, Workspace};
 
 /// Environment variable that makes a nominated batch step fail.
@@ -76,6 +76,83 @@ pub enum DispatchOutcome {
     RollbackFailed { reason: String, resulting: String },
 }
 
+/// How the compositor wants dispatcher commands spelled (research.md R51).
+///
+/// Hyprland reads `/dispatch` differently depending on which configuration language the session
+/// was started with: a `hyprland.conf` session takes `dispatch workspace 3`, a `hyprland.lua`
+/// session evaluates the argument as Lua, as `hl.dispatch(<argument>)`, and rejects the old
+/// spelling outright. The language is fixed when the compositor starts, so it is asked once per
+/// connection ([`Ipc::detect_syntax`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Syntax {
+    /// `hyprland.conf`: `workspace 3`.
+    #[default]
+    Hyprlang,
+    /// `hyprland.lua`: `hl.dsp.focus({ workspace = 3 })`.
+    Lua,
+}
+
+/// The request that tells the two apart: only a Lua session answers `eval` with `ok`. A
+/// `hyprland.conf` session answers that `eval` needs the Lua config manager, and a Hyprland that
+/// predates Lua configuration does not know the request at all — both of which mean
+/// [`Syntax::Hyprlang`].
+const SYNTAX_PROBE: &str = "/eval return true";
+
+/// Spell one command for a session of the given syntax.
+///
+/// The Lua spellings are the `hl.dsp` constructors that call the same compositor actions as the
+/// `hyprland.conf` dispatchers (Hyprland 0.56, `LuaBindingsDispatchers.cpp`).
+#[must_use]
+pub fn render(command: &Command, syntax: Syntax) -> String {
+    if syntax == Syntax::Hyprlang {
+        return command.to_string();
+    }
+    match command {
+        Command::Workspace(id) => format!("hl.dsp.focus({{ workspace = {id} }})"),
+        Command::SwapActiveWorkspaces(a, b) => format!(
+            "hl.dsp.workspace.swap_monitors({{ monitor1 = {}, monitor2 = {} }})",
+            lua_string(a),
+            lua_string(b)
+        ),
+        Command::MoveWorkspaceToMonitor(id, monitor) => format!(
+            "hl.dsp.workspace.move({{ workspace = {id}, monitor = {} }})",
+            lua_string(monitor)
+        ),
+        Command::FocusMonitor(monitor) => {
+            format!("hl.dsp.focus({{ monitor = {} }})", lua_string(monitor))
+        }
+        Command::FocusWorkspaceOnCurrentMonitor(id) => {
+            format!("hl.dsp.focus({{ workspace = {id}, on_current_monitor = true }})")
+        }
+    }
+}
+
+/// A Lua string literal. Connector names are plain ASCII, but a name is the compositor's data,
+/// not this application's, so it is escaped rather than trusted to need nothing.
+fn lua_string(value: &str) -> String {
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('"');
+    for c in value.chars() {
+        match c {
+            '\\' => quoted.push_str("\\\\"),
+            '"' => quoted.push_str("\\\""),
+            '\n' => quoted.push_str("\\n"),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+/// Which syntax a reply to [`SYNTAX_PROBE`] means.
+fn syntax_from_probe(response: &str) -> Syntax {
+    if response.trim() == OK {
+        Syntax::Lua
+    } else {
+        Syntax::Hyprlang
+    }
+}
+
 /// The one-shot fault injected for the E2E rollback tests.
 ///
 /// `used` is shared across clones because the application clones its [`Ipc`] into the event loop
@@ -92,6 +169,7 @@ struct Fault {
 pub struct Ipc {
     socket: PathBuf,
     fault: Option<Fault>,
+    syntax: Syntax,
 }
 
 impl Ipc {
@@ -101,7 +179,25 @@ impl Ipc {
         Self {
             socket: request_socket_path(runtime_dir, signature),
             fault: injected_fault(),
+            syntax: Syntax::default(),
         }
+    }
+
+    /// This connection factory, spelling its dispatches for `syntax`.
+    #[must_use]
+    pub fn with_syntax(mut self, syntax: Syntax) -> Self {
+        self.syntax = syntax;
+        self
+    }
+
+    /// Ask the compositor which syntax its dispatches take (research.md R51).
+    ///
+    /// # Errors
+    /// [`IpcError::Unreachable`] when the socket cannot be reached. Any answer at all decides the
+    /// syntax, so nothing else is an error.
+    pub fn detect_syntax(&self) -> Result<Syntax, IpcError> {
+        self.request(SYNTAX_PROBE)
+            .map(|response| syntax_from_probe(&response))
     }
 
     #[must_use]
@@ -171,12 +267,12 @@ impl Ipc {
     /// Dispatch a list of commands as a single batch, so the compositor applies them in one pass
     /// and no intermediate state is ever presented (SC-010).
     ///
-    /// `commands` are dispatcher invocations without the `dispatch` keyword, e.g. `workspace 3`.
+    /// The commands are spelled for this connection's [`Syntax`].
     ///
     /// # Errors
     /// [`IpcError::Unreachable`] if the compositor is gone, or [`IpcError::Rejected`] naming the
     /// step that failed — which is what triggers the rollback path (FR-013a).
-    pub fn dispatch(&self, commands: &[String]) -> Result<(), IpcError> {
+    pub fn dispatch(&self, commands: &[Command]) -> Result<(), IpcError> {
         if commands.is_empty() {
             return Ok(());
         }
@@ -196,7 +292,11 @@ impl Ipc {
             _ => (commands.to_vec(), None),
         };
 
-        let response = self.request(&encode_dispatch(&sent))?;
+        let spelled: Vec<String> = sent
+            .iter()
+            .map(|command| render(command, self.syntax))
+            .collect();
+        let response = self.request(&encode_dispatch(&spelled))?;
         classify_dispatch(&response, sent.len())?;
 
         if let Some((step, dropped)) = injected {
@@ -235,7 +335,7 @@ impl Ipc {
 
     /// Dispatch a batch and confirm the state it claimed it would produce. `None` on success,
     /// otherwise why not.
-    fn attempt(&self, commands: &[String], expected: &ExpectedState) -> Option<String> {
+    fn attempt(&self, commands: &[Command], expected: &ExpectedState) -> Option<String> {
         match self.dispatch(commands) {
             Ok(()) => self.verify(expected),
             Err(e) => Some(e.to_string()),
@@ -554,6 +654,7 @@ mod tests {
                 step: 1,
                 used: Arc::new(AtomicBool::new(false)),
             }),
+            syntax: Syntax::Hyprlang,
         };
         let clone = ipc.clone();
         let used = |ipc: &Ipc| {
@@ -606,5 +707,93 @@ mod tests {
             substituted_version().is_none() || std::env::var(COMPOSITOR_VERSION_VAR).is_ok(),
             "a version is only ever substituted by {COMPOSITOR_VERSION_VAR}"
         );
+    }
+
+    // The two dispatch spellings (research.md R51).
+
+    fn every_command() -> Vec<Command> {
+        vec![
+            Command::Workspace(3),
+            Command::SwapActiveWorkspaces("eDP-1".to_owned(), "HEADLESS-2".to_owned()),
+            Command::MoveWorkspaceToMonitor(4, "eDP-1".to_owned()),
+            Command::FocusMonitor("HEADLESS-2".to_owned()),
+            Command::FocusWorkspaceOnCurrentMonitor(4),
+        ]
+    }
+
+    #[test]
+    fn a_hyprlang_session_gets_the_classic_dispatchers() {
+        let spelled: Vec<String> = every_command()
+            .iter()
+            .map(|command| render(command, Syntax::Hyprlang))
+            .collect();
+        assert_eq!(
+            spelled,
+            vec![
+                "workspace 3",
+                "swapactiveworkspaces eDP-1 HEADLESS-2",
+                "moveworkspacetomonitor 4 eDP-1",
+                "focusmonitor HEADLESS-2",
+                "focusworkspaceoncurrentmonitor 4",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_lua_session_gets_the_hl_dsp_constructors() {
+        let spelled: Vec<String> = every_command()
+            .iter()
+            .map(|command| render(command, Syntax::Lua))
+            .collect();
+        assert_eq!(
+            spelled,
+            vec![
+                "hl.dsp.focus({ workspace = 3 })",
+                "hl.dsp.workspace.swap_monitors({ monitor1 = \"eDP-1\", monitor2 = \"HEADLESS-2\" })",
+                "hl.dsp.workspace.move({ workspace = 4, monitor = \"eDP-1\" })",
+                "hl.dsp.focus({ monitor = \"HEADLESS-2\" })",
+                "hl.dsp.focus({ workspace = 4, on_current_monitor = true })",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_lua_batch_is_still_one_step_per_command() {
+        // `[[BATCH]]` splits on `;` outside brackets; a Lua spelling must never contain one, or a
+        // step would be cut in half and the result count would no longer match.
+        for command in every_command() {
+            assert!(!render(&command, Syntax::Lua).contains(';'), "{command}");
+        }
+    }
+
+    #[test]
+    fn monitor_names_are_quoted_as_lua_strings() {
+        assert_eq!(lua_string("DP-1"), "\"DP-1\"");
+        assert_eq!(lua_string(r#"a"b\c"#), r#""a\"b\\c""#);
+        assert_eq!(lua_string("a\nb"), "\"a\\nb\"");
+    }
+
+    #[test]
+    fn only_an_ok_to_the_probe_means_lua() {
+        assert_eq!(syntax_from_probe("ok"), Syntax::Lua);
+        assert_eq!(syntax_from_probe("ok\n"), Syntax::Lua);
+        assert_eq!(
+            syntax_from_probe("eval is only supported with the lua config manager"),
+            Syntax::Hyprlang,
+            "a hyprland.conf session on a Hyprland that has Lua"
+        );
+        assert_eq!(
+            syntax_from_probe("unknown request"),
+            Syntax::Hyprlang,
+            "a Hyprland that predates Lua configuration"
+        );
+        assert_eq!(syntax_from_probe(""), Syntax::Hyprlang);
+    }
+
+    #[test]
+    fn a_new_connection_factory_spells_for_hyprlang_until_told_otherwise() {
+        let ipc = Ipc::new(Path::new("/run/user/1000"), "sig");
+        assert_eq!(ipc.syntax, Syntax::Hyprlang);
+        assert_eq!(ipc.with_syntax(Syntax::Lua).syntax, Syntax::Lua);
     }
 }

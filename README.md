@@ -81,7 +81,7 @@ where.
 
 ## Configure it
 
-Two things: the hotkeys, which live in `hyprland.conf`, and an optional configuration file for
+Two things: the hotkeys, which live in `hyprland.conf` (or `hyprland.lua`), and an optional configuration file for
 everything else.
 
 ### The hotkeys
@@ -92,6 +92,15 @@ exec-once = hypr-swap
 # Hold ALT, tap TAB to browse, release ALT to switch
 bind = ALT, TAB, global, hypr-swap:switcher
 bind = SUPER, N, global, hypr-swap:new-workspace
+```
+
+Or, with a Lua configuration:
+
+```lua
+hl.on("hyprland.start", function() hl.exec_cmd("hypr-swap") end)
+
+hl.bind("ALT + TAB", hl.dsp.global("hypr-swap:switcher"))
+hl.bind("SUPER + N", hl.dsp.global("hypr-swap:new-workspace"))
 ```
 
 The key combinations are yours to choose; the ones above are suggestions. Use `bind`, not `binde`,

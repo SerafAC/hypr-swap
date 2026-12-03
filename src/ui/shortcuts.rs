@@ -92,11 +92,31 @@ impl Shortcut {
     /// Kept here so `--help`, the documentation and the E2E harness cannot drift apart.
     #[must_use]
     pub fn suggested_bind(self) -> String {
-        let combination = match self {
-            Self::Switcher => "ALT, TAB",
-            Self::NewWorkspace => "SUPER, N",
-        };
-        format!("bind = {combination}, global, {}", self.qualified_name())
+        let (modifier, key) = self.combination();
+        format!(
+            "bind = {modifier}, {key}, global, {}",
+            self.qualified_name()
+        )
+    }
+
+    /// The same bind for a `hyprland.lua` configuration, which `docs/user/binds.md` documents
+    /// next to the `hyprland.conf` line (research.md R51).
+    #[must_use]
+    pub fn suggested_lua_bind(self) -> String {
+        let (modifier, key) = self.combination();
+        format!(
+            "hl.bind(\"{modifier} + {key}\", hl.dsp.global(\"{}\"))",
+            self.qualified_name()
+        )
+    }
+
+    /// The suggested key combination, as modifier and key. One place, so the two configuration
+    /// languages cannot suggest different keys.
+    fn combination(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Switcher => ("ALT", "TAB"),
+            Self::NewWorkspace => ("SUPER", "N"),
+        }
     }
 }
 
@@ -140,6 +160,18 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_lua_suggestions_bind_the_same_keys_to_the_same_names() {
+        assert_eq!(
+            Shortcut::Switcher.suggested_lua_bind(),
+            r#"hl.bind("ALT + TAB", hl.dsp.global("hypr-swap:switcher"))"#
+        );
+        assert_eq!(
+            Shortcut::NewWorkspace.suggested_lua_bind(),
+            r#"hl.bind("SUPER + N", hl.dsp.global("hypr-swap:new-workspace"))"#
+        );
+    }
+
     /// The documentation and the usage text both quote `suggested_bind`, and this is what keeps
     /// them honest (FR-022b, FR-033, Principle III): change a combination here and the build
     /// fails until `docs/user/binds.md` says the same thing.
@@ -150,11 +182,12 @@ mod tests {
     fn the_documented_bind_lines_are_the_ones_this_module_generates() {
         let binds = include_str!("../../docs/user/binds.md");
         for shortcut in Shortcut::ALL {
-            let line = shortcut.suggested_bind();
-            assert!(
-                binds.contains(&line),
-                "docs/user/binds.md does not contain {line:?}"
-            );
+            for line in [shortcut.suggested_bind(), shortcut.suggested_lua_bind()] {
+                assert!(
+                    binds.contains(&line),
+                    "docs/user/binds.md does not contain {line:?}"
+                );
+            }
         }
     }
 
