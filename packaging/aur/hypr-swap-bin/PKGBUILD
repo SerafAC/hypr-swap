@@ -14,7 +14,7 @@
 
 _pkgname=hypr-swap
 pkgname=hypr-swap-bin
-pkgver=1.0.3
+pkgver=1.0.4
 pkgrel=1
 pkgdesc="Alt-Tab style workspace switcher with cross-monitor swapping for Hyprland (prebuilt binary)"
 arch=('x86_64')
@@ -36,7 +36,7 @@ source=(
     "$_pkgname-$pkgver-x86_64::$url/releases/download/v$pkgver/$_pkgname-$pkgver-x86_64"
     "$_pkgname-$pkgver.tar.gz::$url/releases/download/v$pkgver/$_pkgname-$pkgver.tar.gz"
 )
-sha256sums=('200e6b1c322defb7803997027fdb2078da270972259a9f9fe87635c2fbc228ce' 'ebcfad1a7313b461ac452727670ec5027367bf4db33cd4fa2eea261eb488b54d')
+sha256sums=('769768387f4efc26e08649f68922612354c82108d899b86b922d685ba04ad1e4' 'deeff4b939e4164b059b1aaa7c4e8ae09d00c4f3b1a4b51321b34cc6456a72ad')
 
 check() {
     # The one thing a prebuilt package can meaningfully verify: that the binary this recipe just
